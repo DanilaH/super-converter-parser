@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RunStore, SCHEMA_VERSION } from '../db/store.js';
@@ -819,3 +819,61 @@ test('a paused v1 run migrates and resumes with complete cache accounting', asyn
   store.close();
   cache.close();
 });
+
+for (const source of ['primary', 'related'] as const) {
+  test(`manual pause in ${source} collection preserves the reason and resumes only unfinished work`, async (t) => {
+    const store = RunStore.openInMemory();
+    const cache = CacheStore.openInMemory();
+    t.after(() => {
+      store.close();
+      cache.close();
+    });
+    const runId = createRunId();
+    const runDirectory = await mkdtemp(join(tmpdir(), 'engine-verification-'));
+    t.after(() => rm(runDirectory, { recursive: true, force: true }));
+    const keywords = KEYWORDS.slice(0, 2);
+    const active = keywords[1]!.normalizedKeyword;
+    if (source === 'related') {
+      primeCache(cache, active, 'completed', BASE_CONFIG.cache.ttl.completedMs);
+    }
+
+    const reason = 'Manual verification timed out.';
+    const requests: string[] = [];
+    const options = baseOptions(store, runId, runDirectory, cache, {
+      keywords,
+      cache: { store: cache, forceRefresh: false, refreshKeywords: new Set() },
+      collect: async (item) => {
+        requests.push(`primary:${item.normalizedKeyword}`);
+        if (item.normalizedKeyword === active) throw new ResearchError('RUN_PAUSED', reason);
+        return okResult(item);
+      },
+      collectRelated: async (item) => {
+        requests.push(`related:${item.normalizedKeyword}`);
+        throw new ResearchError('RUN_PAUSED', reason);
+      },
+    });
+    const paused = await executeRun(options);
+    assert.equal(paused.kind, 'paused');
+    assert.equal(paused.reason, reason);
+    assert.equal(store.loadRun(runId)?.pauseReason, reason);
+    assert.deepEqual(store.loadKeywords(runId).map((k) => k.status), ['completed', 'running']);
+    assert.deepEqual(requests, [`primary:${keywords[0]!.normalizedKeyword}`, `${source}:${active}`]);
+
+    requests.length = 0;
+    const resumed = await executeRun({
+      ...options,
+      mode: 'resume',
+      collect: async (item) => {
+        requests.push(`primary:${item.normalizedKeyword}`);
+        return okResult(item);
+      },
+      collectRelated: async (item) => {
+        requests.push(`related:${item.normalizedKeyword}`);
+        return { related: { status: 'empty', error: null, rows: [] }, debugArtifactPath: null };
+      },
+    });
+    assert.equal(resumed.kind, 'finished');
+    assert.deepEqual(requests, [`${source}:${active}`]);
+    assert.deepEqual(store.loadKeywords(runId).map((k) => k.status), ['completed', 'completed']);
+  });
+}

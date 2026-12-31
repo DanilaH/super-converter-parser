@@ -553,10 +553,7 @@ export async function runDiscovery(
 
     if (outcome.kind === 'paused') {
       terminalState = 'paused';
-      console.log('');
-      console.log(`Run paused: ${outcome.reason}`);
-      console.log('Resume with:');
-      console.log(`  npm run research -- --resume ${runId}`);
+      // executeRun already logged the pause reason and resume command.
       await publishTimingBestEffort(mode, terminalState);
       if (jsonStatus && store) console.log(JSON.stringify(buildRunStatus(store, runId, runDirectory, 'paused', outcome.ahrefs ?? undefined, outcome.scoringCompleteness ?? undefined)));
       return currentResult(EXIT_PAUSED);
@@ -586,27 +583,33 @@ export async function runDiscovery(
     if (finalJsonStatus) console.log(finalJsonStatus);
     return currentResult(EXIT_OK);
   } catch (error) {
-    console.error('');
-    console.error('Run failed:');
-    if (error instanceof ResearchError && error.code === 'RUN_PAUSED') {
+    if (error instanceof ResearchError && error.code === 'RUN_PAUSED' && store && runId) {
+      // Preflight can pause before executeRun takes ownership of the checkpoints.
+      try {
+        store.setRunState(runId, 'paused', { pauseReason: error.message });
+      } catch (stateError) {
+        console.error('Could not save the pause state:', stateError);
+        await publishTimingBestEffort(isResume ? 'resume' : 'fresh', 'failed');
+        return currentResult(EXIT_INTERNAL);
+      }
       terminalState = 'paused';
       console.log('');
-      console.log(`Run paused (escaped ${error.code}): ${error.message}`);
+      console.log(`Run paused: ${error.message}`);
       console.log('Resume with:');
       console.log(`  npm run research -- --resume ${runId}`);
-      if (store && runId) {
-        try {
-          store.setRunState(runId, 'paused');
-          const snapshotStartedAt = Date.now();
-          await writeSnapshots(store, runId, runDirectory, 'paused');
-          timingRecorder.recordSnapshot('paused', 'terminal', true, Date.now() - snapshotStartedAt);
-        } catch {
-          // Best effort: the run may not exist yet if cancelled before initialization.
-        }
+      try {
+        const snapshotStartedAt = Date.now();
+        await writeSnapshots(store, runId, runDirectory, 'paused');
+        timingRecorder.recordSnapshot('paused', 'terminal', true, Date.now() - snapshotStartedAt);
+      } catch (snapshotError) {
+        console.error('Paused run saved in SQLite, but snapshot export failed:', snapshotError);
       }
       await publishTimingBestEffort(isResume ? 'resume' : 'fresh', terminalState);
+      if (jsonStatus) console.log(JSON.stringify(buildRunStatus(store, runId, runDirectory, 'paused')));
       return currentResult(EXIT_PAUSED);
     }
+    console.error('');
+    console.error('Run failed:');
     if (error instanceof ResearchError) {
       console.error(`  ${error.code}: ${error.message}`);
       await publishTimingBestEffort(isResume ? 'resume' : 'fresh', 'failed');

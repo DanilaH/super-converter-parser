@@ -1,4 +1,5 @@
 import type { Page } from 'playwright-core';
+import { DEFAULT_CAPTCHA_WAIT_MS } from '../config/config.js';
 import { ResearchError } from '../shared/errors.js';
 
 // Unified cancellation signal owned by the CLI. The CAPTCHA helper must never
@@ -27,14 +28,14 @@ function hasRotateCookiesPage(page: Page): boolean {
   }
 }
 
-async function detectCaptcha(page: Page): Promise<CaptchaPresence> {
+async function detectCaptcha(page: Page, timeoutMs?: number): Promise<CaptchaPresence> {
   if (page.isClosed()) {
     throw new ResearchError('GOOGLE_UNAVAILABLE', 'Research Chrome page closed while checking CAPTCHA.');
   }
 
   try {
     const selectorPresent = (await page.locator(CAPTCHA_SELECTOR).count()) > 0;
-    const bodyText = selectorPresent ? '' : await page.locator('body').innerText();
+    const bodyText = selectorPresent ? '' : await page.locator('body').innerText(timeoutMs === undefined ? {} : { timeout: timeoutMs });
     const challengePresent = selectorPresent || CAPTCHA_TEXT.test(bodyText);
     if (!challengePresent) return 'absent';
 
@@ -52,6 +53,10 @@ async function detectCaptcha(page: Page): Promise<CaptchaPresence> {
       );
     }
 
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      throw new ResearchError('RUN_PAUSED', 'Research Chrome timed out while checking for CAPTCHA.', { cause: error });
+    }
+
     // Google commonly replaces the execution context while CAPTCHA verification
     // redirects back to the SERP. A failed probe is not proof that CAPTCHA has
     // disappeared; the polling loop must retry instead of resuming collection.
@@ -62,12 +67,17 @@ async function detectCaptcha(page: Page): Promise<CaptchaPresence> {
 function googleRateLimitError(): ResearchError {
   return new ResearchError(
     'RUN_PAUSED',
-    'Google bot challenge detected (RotateCookiesPage). The browser/IP is temporarily rate-limited; run paused safely. Resume after cooldown or from another network.',
+    'Google bot challenge detected (RotateCookiesPage). The browser/IP is temporarily rate-limited; run paused safely. Resume after the restriction has cleared.',
   );
 }
 
-export async function waitForManualCaptcha(page: Page): Promise<void> {
-  const presence = await detectCaptcha(page);
+export async function waitForManualCaptcha(
+  page: Page, signal: CancellationSignal = NEVER_CANCELLED, navigationTimeoutMs = 60_000,
+): Promise<void> {
+  if (signal.isCancelled()) throw new ResearchError('RUN_PAUSED', 'Google page inspection cancelled.');
+  const presence = await inspectWithinBudget(() => detectCaptcha(page, navigationTimeoutMs), signal, navigationTimeoutMs);
+  if (signal.isCancelled()) throw new ResearchError('RUN_PAUSED', 'Google page inspection cancelled.');
+  if (presence === null) throw new ResearchError('RUN_PAUSED', 'Research Chrome timed out while checking for CAPTCHA.');
   if (presence === 'absent') return;
   if (presence === 'rate_limited') throw googleRateLimitError();
   if (presence === 'unknown') {
@@ -85,7 +95,8 @@ export async function waitForManualCaptcha(page: Page): Promise<void> {
 
 export type CaptchaWaitOptions = {
   pollIntervalMs?: number;
-  timeoutMs?: number;
+  timeoutMs?: number | undefined;
+  expectedQuery?: string;
 };
 
 async function cancellableDelay(ms: number, signal: CancellationSignal): Promise<boolean> {
@@ -95,6 +106,43 @@ async function cancellableDelay(ms: number, signal: CancellationSignal): Promise
     await new Promise((resolve) => setTimeout(resolve, Math.min(200, deadline - Date.now())));
   }
   return !signal.isCancelled();
+}
+
+// A redirect can briefly remove the challenge before the next document loads.
+async function inspectAfterHandoff(page: Page, timeoutMs: number): Promise<CaptchaPresence> {
+  const presence = await detectCaptcha(page, timeoutMs);
+  if (presence !== 'absent') return presence;
+  await page.waitForLoadState('domcontentloaded', { timeout: timeoutMs });
+  return detectCaptcha(page, timeoutMs);
+}
+
+// Some Playwright reads such as locator.count() have no per-call timeout.
+// Stop the handoff on cancellation or expiry without scheduling a second probe.
+async function inspectWithinBudget(
+  inspect: () => Promise<CaptchaPresence>, signal: CancellationSignal, remainingMs: number,
+): Promise<CaptchaPresence | null> {
+  const start = Date.now();
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const stop = new Promise<null>((resolve) => {
+    timer = setInterval(() => {
+      if (signal.isCancelled() || Date.now() - start >= remainingMs) resolve(null);
+    }, Math.min(100, remainingMs));
+  });
+  try {
+    return await Promise.race([inspect(), stop]);
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+function isExpectedSearch(page: Page, query: string): boolean {
+  try {
+    const url = new URL(page.url());
+    return (url.origin === 'https://www.google.com' || url.origin === 'https://google.com')
+      && url.pathname === '/search' && url.searchParams.get('q') === query;
+  } catch {
+    return false;
+  }
 }
 
 // Waits for the operator to clear the CAPTCHA in Research Chrome. The page is
@@ -107,25 +155,45 @@ export async function pauseForManualCaptcha(
   options: CaptchaWaitOptions = {},
 ): Promise<boolean> {
   const pollIntervalMs = options.pollIntervalMs ?? 2000;
-  const timeoutMs = options.timeoutMs ?? 10 * 60 * 1000;
-
-  console.log('\nGoogle просит ручную проверку.');
-  console.log('Реши CAPTCHA в окне Research Chrome.');
-  console.log('После решения runner продолжит автоматически (Ctrl+C — поставить run на паузу).');
-
-  const start = Date.now();
-  while (true) {
-    const presence = await detectCaptcha(page);
-    if (presence === 'absent') break;
-    if (presence === 'rate_limited') throw googleRateLimitError();
-    if (signal.isCancelled()) return false;
-    if (Date.now() - start >= timeoutMs) {
-      throw new ResearchError('CAPTCHA_REQUIRED', 'CAPTCHA wait timeout; run remains resumable.');
-    }
-    if (!(await cancellableDelay(pollIntervalMs, signal))) return false;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_CAPTCHA_WAIT_MS;
+  if (signal.isCancelled()) return false;
+  if (timeoutMs === 0) {
+    throw new ResearchError('RUN_PAUSED', 'Manual CAPTCHA required. Resume with Research Chrome visible and CAPTCHA_WAIT_MS above zero.');
   }
 
-  await page.waitForLoadState('domcontentloaded').catch(() => undefined);
-  console.log('CAPTCHA решена — продолжаю.');
-  return true;
+  const startedAt = Date.now();
+  const remaining = () => timeoutMs - (Date.now() - startedAt);
+  const timedOut = () => new ResearchError('RUN_PAUSED', 'Manual CAPTCHA wait expired. The current item remains resumable.');
+
+  // Local handoff only. A focus error (e.g. in a background session) must
+  // never be interpreted as a completed verification.
+  if (process.stderr.isTTY) process.stderr.write('\x07');
+  console.log(`\nGoogle просит ручную проверку. Время ожидания — ${Math.ceil(timeoutMs / 1000)} с.`);
+  console.log('Пройди проверку во вкладке Research Chrome. Runner продолжит сам. Ctrl+C ставит запуск на паузу.');
+  if (typeof page.bringToFront === 'function') void page.bringToFront().catch(() => undefined);
+
+  while (true) {
+    if (signal.isCancelled()) return false;
+    if (remaining() <= 0) throw timedOut();
+    let presence: CaptchaPresence | null;
+    try {
+      const budget = Math.max(1, remaining());
+      presence = await inspectWithinBudget(() => inspectAfterHandoff(page, Math.min(budget, 30_000)), signal, budget);
+    } catch (error) {
+      if (signal.isCancelled()) return false;
+      if (error instanceof ResearchError && error.code === 'RUN_PAUSED') throw error;
+      throw new ResearchError('RUN_PAUSED', 'Manual CAPTCHA verification interrupted in Research Chrome.', { cause: error });
+    }
+    if (signal.isCancelled()) return false;
+    if (presence === null || remaining() <= 0) throw timedOut();
+    if (presence === 'rate_limited') throw googleRateLimitError();
+    if (presence === 'absent') {
+      if (page.isClosed() || (options.expectedQuery !== undefined && !isExpectedSearch(page, options.expectedQuery))) {
+        throw new ResearchError('RUN_PAUSED', 'Research Chrome did not return to the expected Google search after manual verification.');
+      }
+      console.log('Ручная проверка завершена. Продолжаю.');
+      return true;
+    }
+    if (!(await cancellableDelay(Math.min(pollIntervalMs, remaining()), signal))) return false;
+  }
 }

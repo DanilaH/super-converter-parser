@@ -29,10 +29,10 @@ export async function preflightGoogleAndSurfer(
     });
 
     try {
-      await waitForManualCaptcha(page);
+      await waitForManualCaptcha(page, signal, config.browser.navigationTimeoutMs);
     } catch (error) {
       if (error instanceof ResearchError && error.code === 'CAPTCHA_REQUIRED') {
-        const solved = await pauseForManualCaptcha(page, signal);
+        const solved = await pauseForManualCaptcha(page, signal, { timeoutMs: config.browser.captchaWaitMs, expectedQuery: PREFLIGHT_QUERY });
         if (!solved) {
           throw new ResearchError(
             'RUN_PAUSED',

@@ -116,7 +116,7 @@ export type ExecuteRunOptions = {
   collect: CollectKeywordFn;
   collectRelated?: CollectRelatedFn;
   // Unified cancellation signal from the CLI. Collection polls it during the
-  // indefinite CAPTCHA wait; when it flips, collection aborts (RUN_PAUSED) and
+  // manual CAPTCHA wait; when it flips, collection aborts (RUN_PAUSED) and
   // the active keyword is left resumable rather than committed as terminal.
   signal?: CancellationSignal;
   hooks: EngineHooks;
@@ -458,7 +458,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<RunOutcome
             if (error instanceof ResearchError && error.code === 'RUN_PAUSED') {
               outcome = {
                 kind: 'paused',
-                reason: 'SIGINT received during collection; active keyword left resumable.',
+                reason: error.message,
                 ahrefs: null,
                 scoringCompleteness: null,
               };
@@ -564,12 +564,12 @@ export async function executeRun(options: ExecuteRunOptions): Promise<RunOutcome
         }
       } catch (error) {
         if (error instanceof ResearchError && error.code === 'RUN_PAUSED') {
-          // Collection was cancelled (Ctrl+C) while this keyword was in flight.
+          // Manual verification or cancellation paused this keyword in flight.
           // Leave it as 'running' (resumable) instead of committing a false
           // terminal result; the run is recorded as paused below.
           outcome = {
             kind: 'paused',
-            reason: 'SIGINT received during collection; active keyword left resumable.',
+            reason: error.message,
             ahrefs: null,
             scoringCompleteness: null,
           };

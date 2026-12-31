@@ -151,3 +151,43 @@ test('Ctrl+C during preflight leaves a resumable run; resume continues past pref
     process.chdir(previousCwd);
   }
 });
+
+test('unattended preflight pauses immediately, persists its reason and emits final JSON', { timeout: 15000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'research-preflight-manual-'));
+  const previousCwd = process.cwd();
+  t.after(() => {
+    process.chdir(previousCwd);
+    rmSync(directory, { recursive: true, force: true });
+  });
+  process.chdir(directory);
+  await writeFile('seeds.csv', 'keyword\nk1\n', 'utf8');
+  const lines: string[] = [];
+  const errors: string[] = [];
+  t.mock.method(console, 'log', (...args: unknown[]) => lines.push(args.join(' ')));
+  t.mock.method(console, 'error', (...args: unknown[]) => errors.push(args.join(' ')));
+
+  const exit = await runCli(['--seeds', 'seeds.csv', '--json-status'], {
+    connect: async () => fakeBrowser(fakePage(true)),
+    preflight: preflightGoogleAndSurfer,
+    collect: async () => assert.fail('collection cannot start before verification'),
+  }, { CAPTCHA_WAIT_MS: '0' });
+  assert.equal(exit, EXIT_PAUSED);
+  assert.ok(!errors.includes('Run failed:'));
+  assert.equal(lines.filter((line) => line.startsWith('{')).length, 1);
+  const status = JSON.parse(lines.at(-1)!) as { status: string; runId: string; processedKeywords: number };
+  assert.equal(status.status, 'paused');
+  assert.equal(status.processedKeywords, 0);
+  assert.ok(lines.some((line) => line.includes(`--resume ${status.runId}`)));
+
+  const store = RunStore.open(join(directory, 'runs', status.runId, 'run.sqlite'));
+  try {
+    const run = store.loadRun(status.runId);
+    assert.equal(run?.state, 'paused');
+    assert.ok(run.pauseReason);
+    assert.doesNotMatch(run.pauseReason, /SIGINT/);
+    assert.ok(lines.includes(`Run paused: ${run.pauseReason}`));
+    assert.equal(store.loadKeywords(status.runId)[0]?.status, 'pending');
+  } finally {
+    store.close();
+  }
+});

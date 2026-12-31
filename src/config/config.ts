@@ -11,6 +11,8 @@ export type ResearchConfig = {
   browser: {
     cdpUrl: string;
     navigationTimeoutMs: number;
+    // Runtime setting. Older run snapshots do not have it.
+    captchaWaitMs?: number;
     surferWaitTimeoutMs: number;
     surferPreflightTimeoutMs: number;
     surferWidgetSelector: string;
@@ -97,6 +99,8 @@ export type ResearchConfig = {
     };
   };
 };
+
+export const DEFAULT_CAPTCHA_WAIT_MS = 10 * 60_000;
 
 const DEFAULTS: ResearchConfig = {
   research: {
@@ -227,6 +231,12 @@ function readBoolean(name: string, value: string | undefined, fallback: boolean)
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ResearchConfig {
+  const rawWait = env.CAPTCHA_WAIT_MS?.trim();
+  const captchaWaitMs = rawWait ? Number(rawWait) : DEFAULT_CAPTCHA_WAIT_MS;
+  if ((rawWait && !/^\d+$/.test(rawWait)) || !Number.isSafeInteger(captchaWaitMs)) {
+    throw new ResearchError('INPUT_SCHEMA_ERROR', 'CAPTCHA_WAIT_MS must be a non-negative integer in milliseconds.');
+  }
+
   const topN = readPositiveInt('TOP_N', env.TOP_N, DEFAULTS.research.topN);
   if (topN > 30) {
     throw new ResearchError(
@@ -369,6 +379,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ResearchConfig
       topN,
     },
     browser: {
+      captchaWaitMs,
       cdpUrl: (env.CDP_URL ?? DEFAULTS.browser.cdpUrl).trim(),
       navigationTimeoutMs: readPositiveNumber(
         'NAVIGATION_TIMEOUT_MS',

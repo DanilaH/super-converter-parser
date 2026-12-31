@@ -655,6 +655,8 @@ async function main(): Promise<void> {
       pagesConfig: activePagesConfig,
       siteStructureConfig: activeSiteStructureConfig,
       cacheConfig: activeCacheConfig,
+      cdpUrl: config.browser.cdpUrl,
+      captchaWaitMs: config.browser.captchaWaitMs,
       logger,
       signal,
       resume: isResume,

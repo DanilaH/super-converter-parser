@@ -84,6 +84,14 @@ npm run chrome:start
 
 The default CDP endpoint is `http://127.0.0.1:9333` and can be overridden with `CDP_URL`.
 
+### Manual Google verification
+
+Keep Research Chrome visible during browser collection. On a Google verification prompt, Runner tries to bring the affected tab forward and rings the terminal bell if supported. Complete the check in that tab. Collection continues automatically once the expected search returns.
+
+The default wait is ten minutes. Set the process variable `CAPTCHA_WAIT_MS=0` for an unattended run to pause immediately when verification is needed. You can set a different wait when continuing. A timeout, a closed verification tab or a detected rate limit leaves the current item resumable. No API key is required for this handoff.
+
+See [pause and resume instructions](./FULL_RUNS.md#manual-google-verification).
+
 ## Config-first research
 
 A canonical example lives at:

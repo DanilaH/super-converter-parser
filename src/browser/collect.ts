@@ -117,17 +117,19 @@ export async function collectKeyword(
     const captchaStartedAt = Date.now();
     try {
       try {
-        await waitForManualCaptcha(page);
+        await waitForManualCaptcha(page, signal, config.browser.navigationTimeoutMs);
       } catch (error) {
         if (error instanceof ResearchError && error.code === 'CAPTCHA_REQUIRED') {
           captchaEncountered = true;
-          const solved = await pauseForManualCaptcha(page, signal);
+          const solved = await pauseForManualCaptcha(page, signal, { timeoutMs: config.browser.captchaWaitMs, expectedQuery: keyword.keyword });
           if (!solved) {
             throw new ResearchError(
               'RUN_PAUSED',
               'Collection cancelled while a CAPTCHA was pending; active keyword left resumable.',
             );
           }
+          // Keep the actual result location, not the manual verification URL.
+          pageUrl = page.url();
         } else {
           throw error;
         }
@@ -369,17 +371,19 @@ export async function collectRelatedKeyword(
     const captchaStartedAt = Date.now();
     try {
       try {
-        await waitForManualCaptcha(page);
+        await waitForManualCaptcha(page, signal, config.browser.navigationTimeoutMs);
       } catch (error) {
         if (error instanceof ResearchError && error.code === 'CAPTCHA_REQUIRED') {
           captchaEncountered = true;
-          const solved = await pauseForManualCaptcha(page, signal);
+          const solved = await pauseForManualCaptcha(page, signal, { timeoutMs: config.browser.captchaWaitMs, expectedQuery: keyword.keyword });
           if (!solved) {
             throw new ResearchError(
               'RUN_PAUSED',
               'Related collection cancelled while a CAPTCHA was pending; active keyword left resumable.',
             );
           }
+          // Keep the actual result location, not the manual verification URL.
+          pageUrl = page.url();
         } else {
           throw error;
         }
