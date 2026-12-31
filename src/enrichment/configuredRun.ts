@@ -251,6 +251,8 @@ export async function runConfiguredEnrichment(
       pagesConfig: activePagesConfig,
       siteStructureConfig: activeSiteStructureConfig,
       ...(needsHttpCache ? { cacheConfig: activeCacheConfig } : {}),
+      cdpUrl: runtimeConfig.browser.cdpUrl,
+      captchaWaitMs: runtimeConfig.browser.captchaWaitMs,
       logger,
       signal: request.signal,
       resume: resumed,

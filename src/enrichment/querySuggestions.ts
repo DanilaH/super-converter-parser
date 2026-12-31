@@ -366,13 +366,15 @@ export class BrowserSuggestionCollector implements SuggestionCollector {
 
     if (this.signal.cancelled) throw new EnrichmentCancelledError();
 
+    const captchaSignal = { isCancelled: () => this.signal.cancelled };
     try {
-      await waitForManualCaptcha(page);
+      await waitForManualCaptcha(page, captchaSignal, this.config.browser.navigationTimeoutMs);
     } catch (error) {
       if (error instanceof ResearchError && error.code === 'CAPTCHA_REQUIRED') {
-        await this.saveFailureArtifacts(page, parentKeyword, 'CAPTCHA_REQUIRED', 'Google is asking for manual verification');
-        const captchaSignal = { isCancelled: () => this.signal.cancelled };
-        const solved = await pauseForManualCaptcha(page, captchaSignal);
+        const solved = await pauseForManualCaptcha(page, captchaSignal, {
+          timeoutMs: this.config.browser.captchaWaitMs,
+          expectedQuery: parentKeyword,
+        });
         if (!solved) throw new EnrichmentCancelledError();
       } else {
         throw error;

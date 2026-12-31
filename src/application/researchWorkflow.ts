@@ -231,6 +231,9 @@ export async function runResearchRunCli(
     const execution = parsed.config !== null
       ? await runResearchFromConfig(parsed.config, parsed.outputRoot, deps, env, signal)
       : await runResearchFromExisting(parsed.research as string, parsed.continuation, parsed.outputRoot, deps, env, signal);
+    if (execution.exitCode === EXIT_PAUSED && execution.result.researchId) {
+      console.log(`  Continue configured research: npm run research:run -- --research ${execution.result.researchId}`);
+    }
     if (parsed.json) console.log(JSON.stringify(execution.result));
     return execution.exitCode;
   } catch (error) {

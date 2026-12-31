@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { Browser } from 'playwright-core';
+import type { Browser, Page } from 'playwright-core';
+import { pauseForManualCaptcha, NEVER_CANCELLED } from '../browser/captcha.js';
 import type { CollectionResult } from '../browser/collect.js';
 import type { ResearchConfig } from '../config/config.js';
 import { RunStore } from '../db/store.js';
@@ -13,6 +14,7 @@ import { runCli as runLegacyResearch } from './research.js';
 import {
   DEFAULT_RESEARCH_RUN_DEPS,
   runResearchFromConfig,
+  runResearchFromExisting,
   runResearchRunCli,
 } from './researchRun.js';
 
@@ -227,4 +229,41 @@ test('research:run rejects missing config before durable research allocation', a
   );
   assert.equal(code, 2);
   await assert.rejects(readdir(outputRoot));
+});
+
+test('configured research resumes the unfinished item with the current verification wait', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'research-run-handoff-'));
+  const output = join(root, 'output');
+  const configPath = join(root, 'research.config.json');
+  await writeFile(join(root, 'seeds.csv'), 'keyword\nfirst query\nsecond query\n');
+  await writeFile(configPath, JSON.stringify({
+    version: 1,
+    research: { label: 'handoff', input: { type: 'seeds', path: 'seeds.csv' } },
+    workflow: { target: 'discovery' },
+    discovery: { expand: false, requireAhrefs: false },
+  }));
+  const calls: Array<[string, number | undefined]> = [];
+  const cliDeps: CliDeps = {
+    connect: async () => ({ contexts: () => [{}], close: async () => undefined }) as unknown as Browser,
+    preflight: async () => undefined,
+    collect: async (_context, config, record) => {
+      calls.push([record.keyword, config.browser.captchaWaitMs]);
+      if (calls.length === 2) {
+        await pauseForManualCaptcha({} as Page, NEVER_CANCELLED, { timeoutMs: config.browser.captchaWaitMs });
+      }
+      return okResult(record, config);
+    },
+  };
+  const deps = { ...DEFAULT_RESEARCH_RUN_DEPS, cliDeps };
+  const env = { CACHE_DB_PATH: join(root, 'cache.sqlite'), RESEARCH_ALLOW_OUTPUT_ROOT_OVERRIDE: 'true' };
+  const paused = await runResearchFromConfig(configPath, output, deps, { ...env, CAPTCHA_WAIT_MS: '0' });
+  assert.equal(paused.exitCode, 130);
+  assert.equal(paused.result.discoveryState, 'paused');
+  const id = paused.result.researchId;
+  assert.ok(id);
+  const resumed = await runResearchFromExisting(id, null, output, deps, env);
+  assert.equal(resumed.exitCode, 0);
+  assert.equal(resumed.result.researchId, id);
+  assert.equal(resumed.result.discoveryState, 'completed');
+  assert.deepEqual(calls, [['first query', 0], ['second query', 0], ['second query', 600_000]]);
 });

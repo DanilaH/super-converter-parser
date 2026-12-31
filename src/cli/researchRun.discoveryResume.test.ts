@@ -7,6 +7,7 @@ import { buildNewResearchPlan, type LoadedOperatorResearchConfig } from '../oper
 import {
   DEFAULT_RESEARCH_RUN_DEPS,
   runResearchFromExisting,
+  runResearchRunCli,
   type ResearchRunDeps,
 } from './researchRun.js';
 
@@ -121,7 +122,7 @@ test('existing config-first research resumes paused discovery by stable research
   assert.equal(execution.result.stopPoint, 'complete');
 });
 
-test('paused discovery result keeps stable research identity and does not start downstream work', async () => {
+test('paused discovery result keeps stable research identity and does not start downstream work', async (t) => {
   const provenance = configured();
   let enrichmentCalls = 0;
   const deps: ResearchRunDeps = {
@@ -157,5 +158,11 @@ test('paused discovery result keeps stable research identity and does not start 
   assert.equal(execution.result.discoveryState, 'paused');
   assert.equal(execution.result.workflowState, 'blocked');
   assert.equal(execution.result.stopPoint, 'discovery');
+  const lines: string[] = [];
+  t.mock.method(console, 'log', (line: string) => lines.push(line));
+  const code = await runResearchRunCli(['--research', 'research-stable', '--json'], deps, {});
+  assert.equal(code, 130);
+  assert.ok(lines.some((line) => line.includes('npm run research:run -- --research research-stable')));
+  assert.equal(JSON.parse(lines.at(-1)!).researchId, 'research-stable');
   assert.equal(enrichmentCalls, 0);
 });

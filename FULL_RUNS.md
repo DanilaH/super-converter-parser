@@ -32,6 +32,28 @@ npm run research:run  -- --research <research-id> [--continue continuation.json]
 
 Do not copy generated discovery/enrichment IDs into continuation files. The runner resolves current generated identities from durable research state.
 
+### Manual Google verification
+
+This applies to the discovery preflight, keyword and related searches, and browser-backed query suggestions. Use the dedicated Research Chrome profile with Keyword Surfer. Leave the affected tab open and complete any verification there. Runner checks that the tab returns to the expected Google search before continuing. You do not need to press Enter.
+
+Set `CAPTCHA_WAIT_MS` in the process environment. It accepts whole milliseconds and defaults to `600000` (ten minutes). For unattended PowerShell runs, zero saves the run and exits on a verification prompt without waiting for an operator.
+
+```powershell
+$env:CAPTCHA_WAIT_MS = '0'
+npm run research:run -- --config research.config.json
+```
+
+If the wait expires, you press Ctrl+C once, the verification tab closes or Google presents a detected rate limit, the run pauses. Wait until any restriction has cleared before resuming. Keep the same output root and saved research. Restore the default wait, make Research Chrome visible, then use the stable research ID printed by the configured run.
+
+```powershell
+Remove-Item Env:CAPTCHA_WAIT_MS -ErrorAction SilentlyContinue
+$researchId = '<research-id>'
+npm run research:status -- --research $researchId
+npm run research:run -- --research $researchId
+```
+
+For direct discovery only, use `npm run research -- --resume <run-id>`. The unfinished item can run again. Completed items remain saved in SQLite. This handoff requires no API key. It cannot solve a challenge or lift a provider restriction.
+
 ### Human gates
 
 The config describes the maximum desired workflow target. It does not bypass human requirements.

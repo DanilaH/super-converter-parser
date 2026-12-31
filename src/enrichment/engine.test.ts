@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { chromium } from 'playwright-core';
 import Database from 'better-sqlite3';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -11,6 +12,7 @@ import { loadConfig } from '../config/config.js';
 import { runEnrichment, type EnrichmentOptions, type EnrichmentHttpConfig, type EnrichmentPagesConfig, type EnrichmentSiteStructureConfig } from './engine.js';
 import { CLUSTERING_ALGORITHM_VERSION, type ClusteringConfig } from './clustering.js';
 import { buildDomainAgeConfigSnapshot } from '../runs/domainAge.js';
+import { defaultQuerySuggestionsConfig } from './querySuggestions.js';
 import type { RdapClient, RdapRegistrationResult } from '../rdap/types.js';
 import type { FirstSeenClient, FirstSeenResult } from '../firstseen/types.js';
 
@@ -656,6 +658,85 @@ test('runEnrichment: resume resets stale running items before pausing', async ()
   enrichmentStore.close();
   await rm(enrichmentDir, { recursive: true, force: true });
 });
+
+for (const [mode, captchaWaitMs, reason] of [
+  ['manual verification', 0, 'CAPTCHA'],
+  ['rate limit', 0, 'RotateCookiesPage'],
+  ['wrong search after verification', 5000, 'expected Google search'],
+] as const) {
+  test(`runEnrichment: ${mode} pauses suggestions before retry and resumes only unfinished parents`, async (t) => {
+    const sourceRunId = 'suggestions-source';
+    const source = createDomainAgeTestSourceStore(sourceRunId);
+    const enrichmentId = 'suggestions';
+    const dir = await mkdtemp(join(tmpdir(), 'enrichment-challenge-'));
+    const store = RunStore.open(join(dir, 'enrichment.sqlite'));
+    t.after(async () => {
+      store.close();
+      source.close();
+      await rm(dir, { recursive: true, force: true });
+    });
+    const visits: string[] = [];
+    const log: string[] = [];
+    let challengeShown = false;
+    const page = {
+      async goto(url: string) { visits.push(new URL(url).searchParams.get('q')!); },
+      url: () => 'https://www.google.com/search?q=unrelated',
+      isClosed: () => false,
+      close: async () => {},
+      waitForLoadState: async () => {},
+      screenshot: t.mock.fn(async () => Buffer.alloc(0)),
+      content: t.mock.fn(async () => ''),
+      locator: () => ({
+        count: async () => {
+          // A second inspection sees a different search after the challenge clears.
+          if (visits.length !== 2 || challengeShown) return 0;
+          challengeShown = true;
+          return 1;
+        },
+        innerText: async () => 'results',
+      }),
+      context: () => ({
+        pages: () => mode === 'rate limit'
+          ? [{ isClosed: () => false, url: () => 'https://accounts.google.com/RotateCookiesPage' }]
+          : [],
+      }),
+      evaluate: async () => [`related to ${visits.at(-1)}`],
+    };
+    const connect = t.mock.method(chromium, 'connectOverCDP', async () => ({
+      contexts: () => [{ newPage: async () => page }],
+      close: async () => {},
+    }));
+    const shortlist = source.loadKeywords(sourceRunId).map((k) => k.keyword);
+    const options: EnrichmentOptions = {
+      enrichmentId, sourceRunId, sourceStoreOrPath: source, enrichmentStore: store,
+      enrichmentDirectory: dir, modules: ['query_suggestions'], shortlist,
+      config: { query_suggestions: {
+        ...defaultQuerySuggestionsConfig(), sources: ['google_related_search'],
+        rateLimitMinDelayMs: 0, rateLimitMaxDelayMs: 0,
+      } },
+      httpConfig: HTTP_CONFIG, pagesConfig: PAGES_CONFIG, siteStructureConfig: SITE_STRUCTURE_CONFIG,
+      captchaWaitMs, logger: (line) => log.push(line),
+    };
+    assert.equal((await runEnrichment(options)).kind, 'paused');
+    assert.equal(store.loadEnrichmentRun(enrichmentId)?.state, 'paused');
+    assert.ok(log.some((line) => line.startsWith('Enrichment paused: ') && line.includes(reason)));
+    assert.deepEqual(visits, shortlist.slice(0, 2));
+    assert.equal(page.screenshot.mock.callCount(), 0);
+    assert.equal(page.content.mock.callCount(), 0);
+    assert.equal(connect.mock.calls[0]?.arguments[0], BASE_CONFIG.browser.cdpUrl);
+    const saved = store.loadQuerySuggestionSources(enrichmentId);
+    assert.deepEqual(saved.map((s) => s.status), ['ok']);
+    assert.equal(store.loadQuerySuggestions(enrichmentId).length, 1);
+
+    const cdpUrl = 'http://127.0.0.1:9555';
+    assert.equal((await runEnrichment({ ...options, resume: true, cdpUrl })).kind, 'completed');
+    assert.equal(connect.mock.calls[1]?.arguments[0], cdpUrl);
+    assert.deepEqual(visits.slice(2), shortlist.slice(1));
+    assert.equal(store.loadQuerySuggestionSources(enrichmentId).length, shortlist.length);
+    assert.equal(store.loadQuerySuggestions(enrichmentId).length, shortlist.length);
+    assert.deepEqual(store.loadQuerySuggestionSources(enrichmentId).filter((s) => s.parentKeywordIdx === 0), saved);
+  });
+}
 
 test('runEnrichment: artifact publication failure leaves the run failed, not completed', async () => {
   const runId = 'output-failure-source';

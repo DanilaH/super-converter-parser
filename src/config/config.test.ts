@@ -137,3 +137,13 @@ test('loadConfig rejects breaker failures exceeding the window', () => {
     } as NodeJS.ProcessEnv),
   );
 });
+
+test('CAPTCHA_WAIT_MS is a runtime wait with explicit zero for unattended runs', () => {
+  assert.equal(loadConfig({}).browser.captchaWaitMs, 600_000);
+  assert.equal(loadConfig({ CAPTCHA_WAIT_MS: '' }).browser.captchaWaitMs, 600_000);
+  assert.equal(loadConfig({ CAPTCHA_WAIT_MS: '0' }).browser.captchaWaitMs, 0);
+  assert.equal(loadConfig({ CAPTCHA_WAIT_MS: ' 90000 ' }).browser.captchaWaitMs, 90_000);
+  for (const invalid of ['-5', '2.5', 'later', '99999999999999999', 'Infinity']) {
+    assert.throws(() => loadConfig({ CAPTCHA_WAIT_MS: invalid }), /CAPTCHA_WAIT_MS/);
+  }
+});

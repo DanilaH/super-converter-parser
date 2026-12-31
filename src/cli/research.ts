@@ -189,6 +189,7 @@ function printUsage(): void {
   console.log('  RESEARCH_OUTPUT_ROOT         Durable output root (default <home>/super-converter-parser-output)');
   console.log('  CDP_URL                      Research Chrome debugging endpoint (default http://127.0.0.1:9333)');
   console.log('  SURFER_WAIT_MS               Max wait for Keyword Surfer data in ms (default 60000)');
+  console.log('  CAPTCHA_WAIT_MS              Manual Google verification wait (default 600000, 0 pauses immediately).');
   console.log('  SURFER_PREFLIGHT_TIMEOUT_MS  Max wait for Surfer injection during preflight in ms (default 60000)');
   console.log('  NAVIGATION_TIMEOUT_MS        Page load timeout in ms (default 60000)');
   console.log('  RESEARCH_MARKET              Surfer market label (default US)');

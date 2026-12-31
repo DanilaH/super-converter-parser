@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { RunStore } from '../db/store.js';
+import { ResearchError } from '../shared/errors.js';
 import { normalizeKeyword } from '../input/seeds/normalize.js';
 import { writeTextAtomic } from '../runs/run.js';
 import type { SerpResult } from '../google/serp.js';
@@ -109,6 +110,9 @@ export type EnrichmentOptions = {
   };
   ssrfChecker?: SsrfChecker;
   logger: EnrichmentLogger;
+  /** Use current browser settings even when resuming an older discovery snapshot. */
+  cdpUrl?: string;
+  captchaWaitMs?: number | undefined;
   signal?: CancellationSignal;
   resume?: boolean;
   /**
@@ -478,7 +482,14 @@ export async function runEnrichment(options: EnrichmentOptions): Promise<Enrichm
       let collector: SuggestionCollector | undefined;
       try {
         collector = await createBrowserSuggestionCollector(
-          researchConfig,
+          {
+            ...researchConfig,
+            browser: {
+              ...researchConfig.browser,
+              cdpUrl: options.cdpUrl ?? researchConfig.browser.cdpUrl,
+              ...(options.captchaWaitMs === undefined ? {} : { captchaWaitMs: options.captchaWaitMs }),
+            },
+          },
           join(enrichmentDirectory, 'debug'),
           signal,
         );
@@ -992,10 +1003,10 @@ export async function runEnrichment(options: EnrichmentOptions): Promise<Enrichm
       ...(domainAgeRecords ? { domainAgeRecords } : {}),
     };
   } catch (error) {
-    if (error instanceof EnrichmentCancelledError) {
+    if (error instanceof EnrichmentCancelledError || (error instanceof ResearchError && error.code === 'RUN_PAUSED')) {
       enrichmentStore.resetRunningEnrichmentItems(enrichmentId);
       enrichmentStore.setEnrichmentState(enrichmentId, 'paused');
-      logger('Enrichment paused by user');
+      logger(error instanceof ResearchError ? `Enrichment paused: ${error.message}` : 'Enrichment paused by user');
       return { kind: 'paused', enrichmentId, state: 'paused' };
     }
     const message = error instanceof Error ? error.message : String(error);
